@@ -28,6 +28,10 @@ func newInitCommand(opts *rootOptions) *cobra.Command {
 			if err := os.MkdirAll(absoluteRoot, 0o755); err != nil {
 				return fmt.Errorf("create workspace directory: %w", err)
 			}
+			absoluteRoot, err = filepath.EvalSymlinks(absoluteRoot)
+			if err != nil {
+				return fmt.Errorf("resolve workspace directory: %w", err)
+			}
 
 			projects, err := discovery.Discover(absoluteRoot)
 			if err != nil {

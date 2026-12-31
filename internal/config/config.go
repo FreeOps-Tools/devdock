@@ -89,6 +89,14 @@ func Load(path string) (Config, error) {
 		return Config{}, fmt.Errorf("parse configuration %q: %w", path, err)
 	}
 
+	var trailing any
+	if err := decoder.Decode(&trailing); err != io.EOF {
+		if err == nil {
+			return Config{}, fmt.Errorf("parse configuration %q: multiple YAML documents are not allowed", path)
+		}
+		return Config{}, fmt.Errorf("parse configuration %q: %w", path, err)
+	}
+
 	root := filepath.Dir(path)
 	if err := Validate(cfg, root); err != nil {
 		return Config{}, err
@@ -105,8 +113,21 @@ func Save(path string, cfg Config) error {
 	if err != nil {
 		return fmt.Errorf("encode configuration: %w", err)
 	}
-	if err := os.WriteFile(path, data, 0o600); err != nil {
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		if os.IsExist(err) {
+			return fmt.Errorf("configuration %q already exists; refusing to overwrite it", path)
+		}
+		return fmt.Errorf("create configuration %q: %w", path, err)
+	}
+	if _, err := file.Write(data); err != nil {
+		file.Close()
+		_ = os.Remove(path)
 		return fmt.Errorf("write configuration %q: %w", path, err)
+	}
+	if err := file.Close(); err != nil {
+		_ = os.Remove(path)
+		return fmt.Errorf("close configuration %q: %w", path, err)
 	}
 	return nil
 }
@@ -141,34 +162,35 @@ func Validate(cfg Config, root string) error {
 		}
 	}
 
+	serviceNames := make(map[string]bool, len(cfg.Services))
 	for i, service := range cfg.Services {
 		if strings.TrimSpace(service.Name) == "" {
 			return fmt.Errorf("services[%d].name is required", i)
 		}
+		if serviceNames[service.Name] {
+			return fmt.Errorf("duplicate service name %q", service.Name)
+		}
+		serviceNames[service.Name] = true
 		if service.Project != "" {
 			if _, exists := projectNames[service.Project]; !exists {
 				return fmt.Errorf("service %q references unknown project %q", service.Name, service.Project)
 			}
 		}
 		for _, dependency := range service.DependsOn {
-			found := false
-			for _, other := range cfg.Services {
-				if other.Name == dependency {
-					found = true
-					break
-				}
-			}
-			if !found {
+			if !containsService(cfg.Services, dependency) {
 				return fmt.Errorf("service %q references unknown dependency %q", service.Name, dependency)
 			}
 		}
+	}
+	if err := validateServiceCycles(cfg.Services); err != nil {
+		return err
 	}
 	return nil
 }
 
 func ResolveWorkspacePath(root, path string) (string, error) {
 	if filepath.IsAbs(path) {
-		return filepath.Clean(path), nil
+		return "", fmt.Errorf("absolute project path %q is not allowed", path)
 	}
 
 	resolved, err := filepath.Abs(filepath.Join(root, path))
@@ -186,7 +208,62 @@ func ResolveWorkspacePath(root, path string) (string, error) {
 	if relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
 		return "", fmt.Errorf("path %q escapes workspace root", path)
 	}
+	absoluteRoot, err = filepath.EvalSymlinks(absoluteRoot)
+	if err != nil {
+		return "", fmt.Errorf("resolve workspace root: %w", err)
+	}
+	resolved, err = filepath.EvalSymlinks(resolved)
+	if err != nil {
+		return "", fmt.Errorf("resolve project path %q: %w", path, err)
+	}
+	relative, err = filepath.Rel(absoluteRoot, resolved)
+	if err != nil {
+		return "", fmt.Errorf("check resolved project path %q: %w", path, err)
+	}
+	if relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("project path %q resolves outside the workspace root", path)
+	}
 	return resolved, nil
+}
+
+func containsService(services []Service, name string) bool {
+	for _, service := range services {
+		if service.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+func validateServiceCycles(services []Service) error {
+	dependencies := make(map[string][]string, len(services))
+	for _, service := range services {
+		dependencies[service.Name] = service.DependsOn
+	}
+	state := make(map[string]int, len(dependencies))
+	var visit func(string) error
+	visit = func(name string) error {
+		switch state[name] {
+		case 1:
+			return fmt.Errorf("service dependency cycle includes %q", name)
+		case 2:
+			return nil
+		}
+		state[name] = 1
+		for _, dependency := range dependencies[name] {
+			if err := visit(dependency); err != nil {
+				return err
+			}
+		}
+		state[name] = 2
+		return nil
+	}
+	for _, service := range services {
+		if err := visit(service.Name); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func ResolvePath(explicit string, args []string) (string, error) {

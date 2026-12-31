@@ -49,7 +49,7 @@ func newRootCommand() (*cobra.Command, error) {
 	root.PersistentFlags().StringVar(&opts.config, "config", "", "Path to devdock.yaml")
 
 	root.AddCommand(
-		newVersionCommand(),
+		newVersionCommand(opts),
 		newInitCommand(opts),
 		newDiscoverCommand(opts),
 		newConfigCommand(opts),
@@ -128,12 +128,16 @@ func newConfigCommand(opts *rootOptions) *cobra.Command {
 	return cmd
 }
 
-func newVersionCommand() *cobra.Command {
+func newVersionCommand(opts *rootOptions) *cobra.Command {
 	return &cobra.Command{
 		Use:   "version",
 		Short: "Print the DevDock version",
-		Run: func(cmd *cobra.Command, args []string) {
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if opts.output == "json" {
+				return writeJSON(cmd.OutOrStdout(), map[string]string{"version": Version})
+			}
 			fmt.Fprintln(cmd.OutOrStdout(), Version)
+			return nil
 		},
 	}
 }

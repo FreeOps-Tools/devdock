@@ -7,7 +7,7 @@ test:
 	go test ./...
 
 fmt:
-	gofmt -w cmd internal pkg test
+	gofmt -w .
 
 lint:
 	golangci-lint run

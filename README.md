@@ -11,8 +11,9 @@ The initial implementation provides the Milestone 1 foundation:
 - `devdock config validate [path]`
 - `devdock version`
 - Human and JSON output
-- Common project marker discovery
+- Deterministic discovery of Go, Node.js, Python, Rust, Java, and container markers
 - Strict YAML configuration validation
+- Safe handling of existing configuration files and symlink escapes
 
 ## Quick start
 
@@ -39,12 +40,15 @@ diagnostics:
   enabled: true
 ```
 
-Configuration fields are strictly validated. Relative project paths must remain inside the workspace root.
+Configuration fields are strictly validated, duplicate YAML keys and trailing YAML documents are rejected, and relative project paths must resolve inside the workspace root. Absolute project paths are rejected for portability. `devdock init` refuses to overwrite an existing `devdock.yaml`.
 
 ## Development
 
 ```bash
+go version # Go 1.23.10 or newer
 go mod download
 make test
 make build
+go vet ./...
+go test -race ./...
 ```

@@ -1,6 +1,8 @@
 module github.com/FreeOps-Tools/devdock
 
-go 1.22
+go 1.23.0
+
+toolchain go1.23.10
 
 require (
 	github.com/spf13/cobra v1.8.1

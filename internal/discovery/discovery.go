@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
@@ -30,10 +31,17 @@ var markers = []struct {
 	{"pom.xml", "java"},
 	{"build.gradle", "java"},
 	{"build.gradle.kts", "java"},
+	{"Dockerfile", "container"},
+	{"compose.yaml", "container"},
+	{"docker-compose.yml", "container"},
 }
 
 func Discover(root string) ([]Project, error) {
 	absoluteRoot, err := filepath.Abs(root)
+	if err != nil {
+		return nil, fmt.Errorf("resolve discovery root: %w", err)
+	}
+	absoluteRoot, err = filepath.EvalSymlinks(absoluteRoot)
 	if err != nil {
 		return nil, fmt.Errorf("resolve discovery root: %w", err)
 	}
@@ -48,11 +56,37 @@ func Discover(root string) ([]Project, error) {
 	projects := make([]Project, 0)
 	err = filepath.WalkDir(absoluteRoot, func(path string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {
-			return walkErr
+			return fmt.Errorf("access %q: %w", path, walkErr)
 		}
 		if entry.IsDir() {
 			if path != absoluteRoot && excludedDirectories[entry.Name()] {
 				return filepath.SkipDir
+			}
+			names, readErr := os.ReadDir(path)
+			if readErr != nil {
+				return fmt.Errorf("access directory %q: %w", path, readErr)
+			}
+			nameSet := make(map[string]bool, len(names))
+			for _, name := range names {
+				nameSet[name.Name()] = true
+			}
+			for _, marker := range markers {
+				if nameSet[marker.file] {
+					relative, relErr := filepath.Rel(absoluteRoot, path)
+					if relErr != nil {
+						return relErr
+					}
+					projectName := filepath.Base(path)
+					if relative == "." {
+						projectName = filepath.Base(absoluteRoot)
+					}
+					projects = append(projects, Project{
+						Name: projectName,
+						Path: filepath.ToSlash(relative),
+						Type: marker.name,
+					})
+					break
+				}
 			}
 			return nil
 		}
@@ -62,44 +96,13 @@ func Discover(root string) ([]Project, error) {
 		return nil, fmt.Errorf("walk discovery root: %w", err)
 	}
 
-	err = filepath.WalkDir(absoluteRoot, func(path string, entry os.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if entry.IsDir() {
-			if path != absoluteRoot && excludedDirectories[entry.Name()] {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		for _, marker := range markers {
-			if entry.Name() == marker.file {
-				relative, relErr := filepath.Rel(absoluteRoot, filepath.Dir(path))
-				if relErr != nil {
-					return relErr
-				}
-				if relative == "." {
-					relative = "."
-				}
-				name := filepath.Base(filepath.Dir(path))
-				if relative == "." {
-					name = filepath.Base(absoluteRoot)
-				}
-				projects = append(projects, Project{
-					Name: name,
-					Path: filepath.ToSlash(relative),
-					Type: marker.name,
-				})
-				return nil
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, fmt.Errorf("discover projects: %w", err)
-	}
-
 	projects = deduplicateProjects(projects)
+	sort.Slice(projects, func(i, j int) bool {
+		if projects[i].Path == projects[j].Path {
+			return projects[i].Type < projects[j].Type
+		}
+		return projects[i].Path < projects[j].Path
+	})
 	return projects, nil
 }
 
